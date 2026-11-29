@@ -44,6 +44,8 @@ export default function NoAtendidosPage() {
     ticketId: "",
     programadoEn: "",
     tecnicoIds: [] as string[],
+    motivoReprogramacion: "",
+    tipo: "",
   });
 
   const cargar = useCallback(async () => {
@@ -78,6 +80,8 @@ export default function NoAtendidosPage() {
       ticketId: t.id,
       programadoEn: toDatetimeLocalValue(new Date()),
       tecnicoIds: t.tecnicoIds,
+      motivoReprogramacion: "",
+      tipo: t.tipo,
     });
     setReagendandoId(t.id);
   }
@@ -86,6 +90,10 @@ export default function NoAtendidosPage() {
     e.preventDefault();
     if (!form.ticketId || !form.programadoEn) {
       setError("Indique la nueva fecha y hora");
+      return;
+    }
+    if (form.tipo !== "INFRAESTRUCTURA" && !form.motivoReprogramacion.trim()) {
+      setError("Debe ingresar el motivo de reprogramación al cambiar la fecha programada.");
       return;
     }
     setError("");
@@ -97,6 +105,10 @@ export default function NoAtendidosPage() {
         ticketId: form.ticketId,
         programadoEn: form.programadoEn,
         tecnicoIds: form.tecnicoIds,
+        motivoReprogramacion:
+          form.tipo !== "INFRAESTRUCTURA"
+            ? form.motivoReprogramacion.trim()
+            : undefined,
       }),
     });
     const data = await res.json();
@@ -247,6 +259,23 @@ export default function NoAtendidosPage() {
                         className="w-full px-3 py-2 border rounded-lg text-sm mt-0.5"
                       />
                     </div>
+                    {t.tipo !== "INFRAESTRUCTURA" && (
+                      <div>
+                        <label className="text-xs text-slate-600 font-medium">
+                          Motivo de reprogramación *
+                        </label>
+                        <input
+                          type="text"
+                          required
+                          value={form.motivoReprogramacion}
+                          onChange={(e) =>
+                            setForm({ ...form, motivoReprogramacion: e.target.value })
+                          }
+                          placeholder="Ej.: Reagendado por nueva coordinación con el cliente"
+                          className="w-full px-3 py-2 border border-indigo-300 rounded-lg text-sm mt-0.5"
+                        />
+                      </div>
+                    )}
                     <TecnicoMultiSelect
                       label="Técnicos asignados"
                       tecnicos={tecnicos}

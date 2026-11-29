@@ -6,6 +6,11 @@ import {
   invalidarConfirmacionPorCambioHorario,
   type ConfirmacionVisitaDbLike,
 } from "@/lib/confirmacion-visita/servicio";
+import { ticketAdmiteCronometroAtencion } from "@/lib/cronometro-atencion/estado";
+import {
+  pausarCronometroPorReprogramacionEnTx,
+  type CronometroAtencionDbLike,
+} from "@/lib/cronometro-atencion/servicio";
 import {
   asignarTecnicosTicket,
   nombresTecnicosTicket,
@@ -159,20 +164,45 @@ export async function PATCH(request: Request) {
 
   const idsAnteriores = tecnicoIdsFromTicket(ticket);
 
-  await prisma.$transaction(async (tx) => {
-    const prev = await tx.ticket.findUnique({
-      where: { id: ticketId },
-      select: { tipo: true, programadoEn: true, estado: true },
-    });
-    await tx.ticket.update({
-      where: { id: ticketId },
-      data: {
-        programadoEn,
-        // Reinicia atención operativa para que el técnico lo vea como pendiente.
-        estado: (prev?.estado ?? ticket.estado) === "EN_PROCESO" ? "EN_PROCESO" : "PENDIENTE",
-      },
-    });
-    if (prev) {
+  class ErrorValidacionNoAtendidos extends Error {
+    status: number;
+    constructor(status: number, message: string) {
+      super(message);
+      this.status = status;
+    }
+  }
+
+  try {
+    await prisma.$transaction(async (tx) => {
+      const prev = await tx.ticket.findUnique({
+        where: { id: ticketId },
+        select: { tipo: true, programadoEn: true, estado: true },
+      });
+      if (!prev) {
+        throw new ErrorValidacionNoAtendidos(404, "Ticket no encontrado");
+      }
+
+      const cambioFechaProgramada =
+        (prev.programadoEn?.getTime() ?? null) !== programadoEn.getTime();
+      const motivoReprog =
+        typeof body.motivoReprogramacion === "string"
+          ? body.motivoReprogramacion.trim()
+          : "";
+      if (cambioFechaProgramada && ticketAdmiteCronometroAtencion(prev.tipo) && !motivoReprog) {
+        throw new ErrorValidacionNoAtendidos(
+          400,
+          "Debe ingresar el motivo de reprogramación al cambiar la fecha programada."
+        );
+      }
+
+      await tx.ticket.update({
+        where: { id: ticketId },
+        data: {
+          programadoEn,
+          // Reinicia atención operativa para que el técnico lo vea como pendiente.
+          estado: prev.estado === "EN_PROCESO" ? "EN_PROCESO" : "PENDIENTE",
+        },
+      });
       await invalidarConfirmacionPorCambioHorario({
         ticketId,
         tipo: prev.tipo,
@@ -181,8 +211,22 @@ export async function PATCH(request: Request) {
         usuarioId: session.id,
         db: tx as unknown as ConfirmacionVisitaDbLike,
       });
+      if (cambioFechaProgramada && ticketAdmiteCronometroAtencion(prev.tipo)) {
+        await pausarCronometroPorReprogramacionEnTx(tx as unknown as CronometroAtencionDbLike, {
+          ticketId,
+          usuarioId: session.id,
+          motivo: motivoReprog,
+          programadoEnAnterior: prev.programadoEn,
+          programadoEnNuevo: programadoEn,
+        });
+      }
+    });
+  } catch (e) {
+    if (e instanceof ErrorValidacionNoAtendidos) {
+      return NextResponse.json({ error: e.message }, { status: e.status });
     }
-  });
+    throw e;
+  }
 
   let idsNuevos = idsAnteriores;
   if (tecnicoIdsInput !== undefined) {
