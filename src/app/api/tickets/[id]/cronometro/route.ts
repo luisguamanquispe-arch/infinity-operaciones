@@ -54,7 +54,12 @@ export async function POST(
     });
     try {
       await sincronizarCronometroEnProceso({
-        ticket: { id: ticket.id, tipo: ticket.tipo, estadoAnterior: ticket.estado },
+        ticket: {
+          id: ticket.id,
+          tipo: ticket.tipo,
+          estadoAnterior: ticket.estado,
+          programadoEn: ticket.programadoEn,
+        },
         cronometroTrabajoYaIniciado: resCron.yaIniciado,
         tecnicoId: session.tecnicoId,
         usuarioId: session.id,

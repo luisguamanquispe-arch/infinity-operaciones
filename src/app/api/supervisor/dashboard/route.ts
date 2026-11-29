@@ -9,6 +9,7 @@ import { obtenerSiKpis } from "@/lib/soporte-infraestructura/stats";
 import { alertaRiesgoBajaActiva } from "@/lib/motivo-tecnico/riesgo-baja";
 import {
   derivarEstadoCronometroAtencion,
+  puedeIniciarNuevoCicloReprogramado,
   ticketAdmiteCronometroAtencion,
 } from "@/lib/cronometro-atencion/estado";
 import { derivarVistaConfirmacionVisita } from "@/lib/confirmacion-visita/reglas";
@@ -19,8 +20,8 @@ export async function GET() {
     return NextResponse.json({ error: "No autorizado" }, { status: 401 });
   }
 
-  // F4/E5: GET solo lectura — no sincronizar cierres en masa.
-
+  // F4/E5: GET solo lectura — no sincronizar cierres en masa ni ejecutar escrituras.
+  // La evaluación automática de 5h se ejecuta desde POST /api/tickets/atencion-5h/evaluar (cron).
   const now = new Date();
   const hoy = new Date(now);
   hoy.setHours(0, 0, 0, 0);
@@ -36,6 +37,7 @@ export async function GET() {
     ticketsRecientes,
     soporteInfra,
     riesgoBajaRows,
+    solicitudesReprog5hRows,
   ] = await Promise.all([
     prisma.ticket.count({
       where: abiertosWhere,
@@ -64,6 +66,7 @@ export async function GET() {
         cronometroAtencion: {
           include: {
             iniciadoPor: { select: { nombre: true } },
+            pausadoPor: { select: { nombre: true } },
             tecnico: { include: { usuario: { select: { nombre: true } } } },
           },
         },
@@ -85,6 +88,22 @@ export async function GET() {
         clienteRiesgoBajaActivadoPor: { select: { nombre: true } },
       },
       orderBy: [{ prioridad: "asc" }, { createdAt: "asc" }],
+      take: 30,
+    }),
+    prisma.solicitudReprogramacionAtencion.findMany({
+      where: {
+        estado: "PENDIENTE",
+        ticket: { estado: { notIn: ["CERRADO", "FINALIZADO", "CANCELADO"] } },
+      },
+      include: {
+        ticket: {
+          include: {
+            ...ticketIncludeTecnicos,
+            cliente: { select: { nombre: true, sector: true } },
+          },
+        },
+      },
+      orderBy: { generadaEn: "desc" },
       take: 30,
     }),
   ]);
@@ -169,6 +188,21 @@ export async function GET() {
         activadoPorNombre: t.clienteRiesgoBajaActivadoPor?.nombre ?? null,
       })),
     soporteInfra,
+    solicitudesReprogramacion5h: solicitudesReprog5hRows.map((s) => ({
+      id: s.id,
+      ticketId: s.ticketId,
+      codigo: s.ticket.codigo,
+      cicloNumero: s.cicloNumero,
+      minutosTranscurridos: s.minutosTranscurridos,
+      iniciadoEn: s.iniciadoEn.toISOString(),
+      generadaEn: s.generadaEn.toISOString(),
+      tecnicosLabel: nombresTecnicosTicket(s.ticket),
+      cliente: {
+        nombre: s.ticket.cliente.nombre,
+        sector: (s.ticket.cliente.sector || "").trim() || null,
+      },
+      programadoEn: s.ticket.programadoEn?.toISOString() ?? null,
+    })),
     tecnicos: tecnicos.map((t) => ({
       id: t.id,
       nombre: t.usuario.nombre,
@@ -189,6 +223,13 @@ export async function GET() {
                   iniciadoEn: t.cronometroAtencion.iniciadoEn,
                   finalizadoEn: t.cronometroAtencion.finalizadoEn,
                   duracionSegundos: t.cronometroAtencion.duracionSegundos,
+                  cicloNumero: t.cronometroAtencion.cicloNumero,
+                  estado: t.cronometroAtencion.estado,
+                  pausadoEn: t.cronometroAtencion.pausadoEn,
+                  pausadoMotivo: t.cronometroAtencion.pausadoMotivo,
+                  pausadoPorNombre: t.cronometroAtencion.pausadoPor?.nombre ?? null,
+                  programadoEnCiclo: t.cronometroAtencion.programadoEnCiclo,
+                  alerta5hGeneradaEn: t.cronometroAtencion.alerta5hGeneradaEn,
                   iniciadoPorNombre: t.cronometroAtencion.iniciadoPor?.nombre ?? null,
                   tecnicoNombre: t.cronometroAtencion.tecnico?.usuario?.nombre ?? null,
                 }
@@ -199,8 +240,10 @@ export async function GET() {
         : null;
       const puedeIniciarLectura =
         admiteAtencion &&
-        cronAtencion?.estado === "PENDIENTE_LECTURA" &&
-        Boolean(session.tecnicoId && tecnicoAsignadoAlTicket(t, session.tecnicoId));
+        Boolean(session.tecnicoId && tecnicoAsignadoAlTicket(t, session.tecnicoId)) &&
+        (cronAtencion?.estado === "PENDIENTE_LECTURA" ||
+          (cronAtencion?.estado === "REPROGRAMADO" &&
+            puedeIniciarNuevoCicloReprogramado(cronAtencion.programadoEnCiclo, now.getTime())));
       return {
         id: t.id,
         codigo: t.codigo,

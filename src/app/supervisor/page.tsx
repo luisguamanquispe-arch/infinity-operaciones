@@ -51,6 +51,18 @@ interface DashboardData {
     riesgoBaja?: number;
   };
   riesgoBaja?: RiesgoBajaDash[];
+  solicitudesReprogramacion5h?: {
+    id: string;
+    ticketId: string;
+    codigo: string;
+    cicloNumero: number;
+    minutosTranscurridos: number;
+    iniciadoEn: string;
+    generadaEn: string;
+    tecnicosLabel: string;
+    cliente: { nombre: string; sector: string | null };
+    programadoEn: string | null;
+  }[];
   soporteInfra?: {
     pendientes: number;
     asignadas: number;
@@ -293,6 +305,61 @@ export default function SupervisorDashboard() {
             <p className="text-xs text-slate-500 mt-2">
               Abrir módulo desde la barra superior → Infraestructura
             </p>
+          </section>
+        )}
+
+        {(data.solicitudesReprogramacion5h?.length ?? 0) > 0 && (
+          <section id="solicitudes-reprogramacion-5h">
+            <h2 className="font-semibold mb-1 flex items-center gap-2 text-violet-900">
+              <Clock className="w-5 h-5 text-violet-700" />
+              Solicitudes automáticas de reprogramación (+5h sin atención)
+            </h2>
+            <p className="text-xs text-slate-500 mb-3">
+              Tickets leídos que superaron 5 horas (300 min) sin atención efectiva. La fecha de
+              atención no se cambia automáticamente: confirme o reprograme desde Editar ticket.
+            </p>
+            <div className="bg-violet-50 border border-violet-200 rounded-xl overflow-hidden">
+              <div className="overflow-x-auto">
+                <table className="w-full text-sm min-w-[44rem]">
+                  <thead className="bg-violet-100/80">
+                    <tr>
+                      <th className="text-left p-3">Ticket</th>
+                      <th className="text-left p-3">Cliente</th>
+                      <th className="text-left p-3">Técnico</th>
+                      <th className="text-left p-3">Tiempo transcurrido</th>
+                      <th className="text-left p-3">Ciclo</th>
+                      <th className="text-left p-3"></th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {data.solicitudesReprogramacion5h!.map((s) => (
+                      <tr key={s.id} className="border-t border-violet-100">
+                        <td className="p-3 font-semibold text-violet-900">{s.codigo}</td>
+                        <td className="p-3">
+                          <p className="font-medium text-slate-900">{s.cliente.nombre}</p>
+                          {s.cliente.sector && (
+                            <p className="text-xs text-slate-500">{s.cliente.sector}</p>
+                          )}
+                        </td>
+                        <td className="p-3 text-xs">{s.tecnicosLabel}</td>
+                        <td className="p-3 font-mono text-xs font-semibold text-violet-800">
+                          {formatMinutosTranscurridos(s.minutosTranscurridos)}
+                        </td>
+                        <td className="p-3 text-xs text-slate-600">#{s.cicloNumero}</td>
+                        <td className="p-3 text-right">
+                          <Link
+                            href={`/supervisor/tickets/${s.ticketId}/editar`}
+                            className="inline-flex items-center px-2.5 py-1 rounded-md text-xs font-semibold text-violet-800 bg-white hover:bg-violet-100 border border-violet-300 whitespace-nowrap"
+                          >
+                            Reprogramar →
+                          </Link>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
           </section>
         )}
 

@@ -83,3 +83,18 @@ export async function notificarSupervisorCorreccion(params: {
   );
   return { ok: true as const };
 }
+
+/** Notificación al supervisor por solicitud automática de reprogramación tras 5h (300 min) sin atención. */
+export async function notificarSupervisorSolicitudReprogramacion5h(params: {
+  codigo: string;
+  tecnicoNombre: string;
+  minutosTranscurridos: number;
+  cicloNumero: number;
+}) {
+  const horas = Math.floor(params.minutosTranscurridos / 60);
+  const mins = params.minutosTranscurridos % 60;
+  console.warn(
+    `[Atención 5h] Solicitud automática de reprogramación para ${params.codigo} (ciclo #${params.cicloNumero}) — Técnico: ${params.tecnicoNombre} — Tiempo transcurrido: ${horas}h ${mins}m (${params.minutosTranscurridos} min)`
+  );
+  return { ok: true as const };
+}

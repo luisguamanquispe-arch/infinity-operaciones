@@ -1,12 +1,13 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { Clock, Play, CheckCircle2, AlertTriangle } from "lucide-react";
+import { Clock, Play, CheckCircle2, AlertTriangle, CalendarClock } from "lucide-react";
 import {
   calcularDuracionAtencionSegundos,
   ESTADO_CRONOMETRO_ATENCION_LABELS,
   formatHHMMSS,
   nivelAlertaAtencion,
+  puedeIniciarNuevoCicloReprogramado,
   type CronometroAtencionView,
 } from "@/lib/cronometro-atencion/estado";
 
@@ -39,11 +40,12 @@ export function TiempoAtencionCell({
   const estado = localCron?.estado ?? "PENDIENTE_LECTURA";
 
   useEffect(() => {
-    if (estado !== "EN_ATENCION") return;
+    if (estado !== "EN_ATENCION" && estado !== "REPROGRAMADO") return;
     setNowMs(Date.now() + clockOffsetMs);
+    const intervalMs = estado === "EN_ATENCION" ? 1000 : 30_000;
     const id = setInterval(() => {
       setNowMs(Date.now() + clockOffsetMs);
-    }, 1000);
+    }, intervalMs);
     return () => clearInterval(id);
   }, [estado, clockOffsetMs]);
 
@@ -117,6 +119,55 @@ export function TiempoAtencionCell({
     );
   }
 
+  if (estado === "REPROGRAMADO") {
+    const fechaNueva = localCron?.programadoEnCiclo
+      ? new Date(localCron.programadoEnCiclo).toLocaleString("es-EC", {
+          day: "2-digit",
+          month: "2-digit",
+          hour: "2-digit",
+          minute: "2-digit",
+        })
+      : null;
+    const habilitadoNuevoCiclo = puedeIniciarNuevoCicloReprogramado(
+      localCron?.programadoEnCiclo,
+      nowMs
+    );
+    return (
+      <div className="space-y-1">
+        <span
+          className="inline-flex items-center gap-1 text-[11px] font-medium px-2 py-0.5 rounded-full bg-indigo-100 text-indigo-800 border border-indigo-200 whitespace-nowrap"
+          title={localCron?.pausadoMotivo || "Ticket reprogramado — reloj detenido"}
+        >
+          <CalendarClock className="w-3 h-3" />
+          {ESTADO_CRONOMETRO_ATENCION_LABELS.REPROGRAMADO}
+        </span>
+        <div className="font-mono text-xs text-slate-500">
+          {formatHHMMSS(duracion)} <span className="font-sans text-[10px]">(detenido)</span>
+        </div>
+        {fechaNueva && (
+          <p className="text-[10px] text-indigo-700 whitespace-nowrap">Nueva cita: {fechaNueva}</p>
+        )}
+        {puedeIniciarLectura && (
+          <button
+            type="button"
+            disabled={iniciando || !habilitadoNuevoCiclo}
+            onClick={handleIniciar}
+            title={
+              habilitadoNuevoCiclo
+                ? "Iniciar un nuevo ciclo independiente de atención"
+                : "Disponible cuando llegue la nueva fecha y hora programada"
+            }
+            className="inline-flex items-center gap-1 text-[11px] font-semibold px-2 py-1 rounded-md bg-indigo-600 text-white hover:bg-indigo-700 disabled:opacity-40 disabled:cursor-not-allowed whitespace-nowrap"
+          >
+            <Play className="w-3 h-3" />
+            {iniciando ? "Iniciando…" : "Iniciar nuevo ciclo"}
+          </button>
+        )}
+        {errorMsg && <p className="text-[11px] text-red-600">{errorMsg}</p>}
+      </div>
+    );
+  }
+
   if (estado === "EN_ATENCION") {
     const badgeClass =
       alerta === "CRITICA"
@@ -153,6 +204,11 @@ export function TiempoAtencionCell({
             }`}
           >
             Atención prolongada
+          </span>
+        )}
+        {localCron?.solicitudReprogramacion5hPendiente && (
+          <span className="inline-block text-[10px] font-semibold px-1.5 py-0.5 rounded bg-violet-700 text-white whitespace-nowrap">
+            Reprogramación 5h
           </span>
         )}
       </div>
