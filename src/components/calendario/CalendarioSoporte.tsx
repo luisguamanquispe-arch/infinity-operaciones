@@ -72,7 +72,10 @@ export function CalendarioSoporte() {
     ticket: TicketCal;
     tecnicoIds: string[];
     programadoEn: string;
+    programadoEnInicial: string;
+    motivoReprogramacion: string;
   } | null>(null);
+  const [modalError, setModalError] = useState("");
   const [guardando, setGuardando] = useState(false);
 
   const cargar = useCallback(async () => {
@@ -107,15 +110,27 @@ export function CalendarioSoporte() {
         : tecnicoId
           ? [tecnicoId]
           : [];
+    const fechaInicial = toDatetimeLocalValue(ticket.programadoEn) || "";
+    setModalError("");
     setModal({
       ticket,
       tecnicoIds: ids,
-      programadoEn: toDatetimeLocalValue(ticket.programadoEn) || "",
+      programadoEn: fechaInicial,
+      programadoEnInicial: fechaInicial,
+      motivoReprogramacion: "",
     });
   }
 
   async function guardarProgramacion() {
     if (!modal) return;
+    const cambioFecha = modal.programadoEn !== modal.programadoEnInicial;
+    const requiereMotivo =
+      cambioFecha && modal.ticket.tipo !== "INFRAESTRUCTURA";
+    if (requiereMotivo && !modal.motivoReprogramacion.trim()) {
+      setModalError("Debe ingresar el motivo de reprogramación al cambiar la fecha programada.");
+      return;
+    }
+    setModalError("");
     setGuardando(true);
     const res = await fetch("/api/supervisor/calendario", {
       method: "PATCH",
@@ -124,12 +139,18 @@ export function CalendarioSoporte() {
         ticketId: modal.ticket.id,
         tecnicoIds: modal.tecnicoIds,
         programadoEn: modal.programadoEn || null,
+        motivoReprogramacion: requiereMotivo
+          ? modal.motivoReprogramacion.trim()
+          : undefined,
       }),
     });
+    const json = await res.json().catch(() => ({}));
     setGuardando(false);
     if (res.ok) {
       setModal(null);
       cargar();
+    } else {
+      setModalError(json.error || "No se pudo guardar la programación");
     }
   }
 
@@ -316,6 +337,34 @@ export function CalendarioSoporte() {
                 className="w-full px-3 py-2 border rounded-lg text-sm mt-0.5"
               />
             </div>
+
+            {modal.ticket.tipo !== "INFRAESTRUCTURA" &&
+              modal.programadoEn !== modal.programadoEnInicial && (
+                <div>
+                  <label className="text-xs text-slate-600 font-medium">
+                    Motivo de reprogramación *
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={modal.motivoReprogramacion}
+                    onChange={(e) =>
+                      setModal({ ...modal, motivoReprogramacion: e.target.value })
+                    }
+                    placeholder="Ej.: Cliente solicitó mover la visita al lunes"
+                    className="w-full px-3 py-2 border border-indigo-300 rounded-lg text-sm mt-0.5"
+                  />
+                  <p className="text-[11px] text-indigo-700 mt-0.5">
+                    El reloj de atención activo se pausará y archivará el ciclo actual hasta la nueva cita.
+                  </p>
+                </div>
+              )}
+
+            {modalError && (
+              <p className="text-xs text-red-600 bg-red-50 border border-red-200 rounded-lg px-2.5 py-1.5">
+                {modalError}
+              </p>
+            )}
 
             <TecnicoMultiSelect
               label="Técnicos asignados (puede seleccionar varios)"

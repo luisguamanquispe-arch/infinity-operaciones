@@ -6,6 +6,11 @@ import {
   invalidarConfirmacionPorCambioHorario,
   type ConfirmacionVisitaDbLike,
 } from "@/lib/confirmacion-visita/servicio";
+import { ticketAdmiteCronometroAtencion } from "@/lib/cronometro-atencion/estado";
+import {
+  pausarCronometroPorReprogramacionEnTx,
+  type CronometroAtencionDbLike,
+} from "@/lib/cronometro-atencion/servicio";
 import {
   asignarTecnicosTicket,
   notificarTecnicosNuevos,
@@ -219,24 +224,71 @@ export async function PATCH(request: Request) {
     return NextResponse.json({ error: "Sin cambios" }, { status: 400 });
   }
 
+  class ErrorValidacionCalendario extends Error {
+    status: number;
+    constructor(status: number, message: string) {
+      super(message);
+      this.status = status;
+    }
+  }
+
   if (Object.keys(updateData).length > 0) {
-    await prisma.$transaction(async (tx) => {
-      const prev = await tx.ticket.findUnique({
-        where: { id: ticketId },
-        select: { tipo: true, programadoEn: true },
-      });
-      await tx.ticket.update({ where: { id: ticketId }, data: updateData });
-      if (updateData.programadoEn !== undefined && prev) {
-        await invalidarConfirmacionPorCambioHorario({
-          ticketId,
-          tipo: prev.tipo,
-          programadoEnAnterior: prev.programadoEn,
-          programadoEnNuevo: updateData.programadoEn as Date | null,
-          usuarioId: session.id,
-          db: tx as unknown as ConfirmacionVisitaDbLike,
+    try {
+      await prisma.$transaction(async (tx) => {
+        const prev = await tx.ticket.findUnique({
+          where: { id: ticketId },
+          select: { tipo: true, programadoEn: true },
         });
+        if (!prev) {
+          throw new ErrorValidacionCalendario(404, "Ticket no encontrado");
+        }
+
+        const programadoEnNuevo =
+          updateData.programadoEn !== undefined
+            ? (updateData.programadoEn as Date | null)
+            : prev.programadoEn;
+        const cambioFechaProgramada =
+          updateData.programadoEn !== undefined &&
+          (prev.programadoEn?.getTime() ?? null) !== (programadoEnNuevo?.getTime() ?? null);
+
+        const motivoReprog =
+          typeof body.motivoReprogramacion === "string"
+            ? body.motivoReprogramacion.trim()
+            : "";
+        if (cambioFechaProgramada && ticketAdmiteCronometroAtencion(prev.tipo) && !motivoReprog) {
+          throw new ErrorValidacionCalendario(
+            400,
+            "Debe ingresar el motivo de reprogramación al cambiar la fecha programada."
+          );
+        }
+
+        await tx.ticket.update({ where: { id: ticketId }, data: updateData });
+        if (updateData.programadoEn !== undefined) {
+          await invalidarConfirmacionPorCambioHorario({
+            ticketId,
+            tipo: prev.tipo,
+            programadoEnAnterior: prev.programadoEn,
+            programadoEnNuevo,
+            usuarioId: session.id,
+            db: tx as unknown as ConfirmacionVisitaDbLike,
+          });
+        }
+        if (cambioFechaProgramada && ticketAdmiteCronometroAtencion(prev.tipo)) {
+          await pausarCronometroPorReprogramacionEnTx(tx as unknown as CronometroAtencionDbLike, {
+            ticketId,
+            usuarioId: session.id,
+            motivo: motivoReprog,
+            programadoEnAnterior: prev.programadoEn,
+            programadoEnNuevo,
+          });
+        }
+      });
+    } catch (e) {
+      if (e instanceof ErrorValidacionCalendario) {
+        return NextResponse.json({ error: e.message }, { status: e.status });
       }
-    });
+      throw e;
+    }
   }
 
   let idsNuevos = idsAnteriores;
