@@ -6,6 +6,7 @@
 export type EstadoCronometroAtencion =
   | "PENDIENTE_LECTURA"
   | "EN_ATENCION"
+  | "REPROGRAMADO"
   | "INFORME_REGISTRADO";
 
 export type NivelAlertaAtencion = "NORMAL" | "PROLONGADA" | "CRITICA";
@@ -14,10 +15,25 @@ export type NivelAlertaAtencion = "NORMAL" | "PROLONGADA" | "CRITICA";
 export const UMBRAL_ATENCION_PROLONGADA_SEG = 60 * 60; // 1 hora
 export const UMBRAL_ATENCION_CRITICA_SEG = 120 * 60; // 2 horas
 
+/** Límite máximo de espera tras lectura sin atención efectiva: 5 horas (300 minutos). */
+export const LIMITE_ESPERA_REPROGRAMACION_MIN = 300;
+export const LIMITE_ESPERA_REPROGRAMACION_SEG = LIMITE_ESPERA_REPROGRAMACION_MIN * 60;
+
+export const ESTADO_CRON_DB_ACTIVO = "ACTIVO" as const;
+export const ESTADO_CRON_DB_PAUSADO_REPROGRAMACION = "PAUSADO_REPROGRAMACION" as const;
+export const ESTADO_CRON_DB_FINALIZADO = "FINALIZADO" as const;
+
 export interface RegistroCronometroAtencionLike {
   iniciadoEn: Date | string;
   finalizadoEn: Date | string | null;
   duracionSegundos: number | null;
+  cicloNumero?: number | null;
+  estado?: string | null;
+  pausadoEn?: Date | string | null;
+  pausadoMotivo?: string | null;
+  pausadoPorNombre?: string | null;
+  programadoEnCiclo?: Date | string | null;
+  alerta5hGeneradaEn?: Date | string | null;
   tecnicoId?: string | null;
   iniciadoPorUsuarioId?: string | null;
   iniciadoPorNombre?: string | null;
@@ -26,12 +42,18 @@ export interface RegistroCronometroAtencionLike {
 
 export interface CronometroAtencionView {
   estado: EstadoCronometroAtencion;
+  cicloNumero: number;
   iniciadoEn: string | null;
   finalizadoEn: string | null;
   duracionSegundos: number;
   alerta: NivelAlertaAtencion;
   iniciadoPorNombre: string | null;
   tecnicoNombre: string | null;
+  pausadoEn: string | null;
+  pausadoMotivo: string | null;
+  pausadoPorNombre: string | null;
+  programadoEnCiclo: string | null;
+  solicitudReprogramacion5hPendiente?: boolean;
   /** True cuando el ticket ya está EN_PROCESO pero no tiene registro TicketCronometroAtencion (solo detección, sin mutar). */
   sinCronometroEnProceso?: boolean;
 }
@@ -88,6 +110,86 @@ export function nivelAlertaAtencion(
   return "NORMAL";
 }
 
+export function puedeIniciarNuevoCicloReprogramado(
+  programadoEnCiclo: Date | string | null | undefined,
+  ahoraMs: number = Date.now()
+): boolean {
+  if (!programadoEnCiclo) return true;
+  const targetMs = (
+    programadoEnCiclo instanceof Date ? programadoEnCiclo : new Date(programadoEnCiclo)
+  ).getTime();
+  if (Number.isNaN(targetMs)) return true;
+  return ahoraMs >= targetMs;
+}
+
+/**
+ * Evalúa si un ticket leído y sin atención efectiva cumplió el límite máximo de 5 horas (300 min).
+ * Nunca aplica a tickets reprogramados, con fecha programada futura (`programadoEn > ahora`),
+ * cerrados, finalizados o ya en atención efectiva (EN_PROCESO / orden iniciada).
+ */
+export function evaluarLimiteEspera5h(params: {
+  tipo: string | null | undefined;
+  estadoTicket: string;
+  ordenIniciada: boolean;
+  ordenFinalizada: boolean;
+  programadoEn?: Date | string | null;
+  cronometro: RegistroCronometroAtencionLike | null | undefined;
+  ahoraMs?: number;
+}): {
+  aplica: boolean;
+  minutosTranscurridos: number;
+  duracionSegundos: number;
+  cicloNumero: number;
+} {
+  const ahoraMs = params.ahoraMs ?? Date.now();
+  const c = params.cronometro;
+  const cicloNumero = c?.cicloNumero ?? 1;
+
+  if (!ticketAdmiteCronometroAtencion(params.tipo)) {
+    return { aplica: false, minutosTranscurridos: 0, duracionSegundos: 0, cicloNumero };
+  }
+  if (!c || !c.iniciadoEn) {
+    return { aplica: false, minutosTranscurridos: 0, duracionSegundos: 0, cicloNumero };
+  }
+  if (
+    c.finalizadoEn != null ||
+    c.pausadoEn != null ||
+    c.estado === ESTADO_CRON_DB_PAUSADO_REPROGRAMACION ||
+    c.estado === ESTADO_CRON_DB_FINALIZADO
+  ) {
+    return { aplica: false, minutosTranscurridos: 0, duracionSegundos: 0, cicloNumero };
+  }
+  if (
+    params.ordenIniciada ||
+    params.ordenFinalizada ||
+    params.estadoTicket === "EN_PROCESO" ||
+    params.estadoTicket === "FINALIZADO" ||
+    params.estadoTicket === "CERRADO" ||
+    params.estadoTicket === "CANCELADO"
+  ) {
+    return { aplica: false, minutosTranscurridos: 0, duracionSegundos: 0, cicloNumero };
+  }
+  if (params.programadoEn != null) {
+    const progMs = (
+      params.programadoEn instanceof Date
+        ? params.programadoEn
+        : new Date(params.programadoEn)
+    ).getTime();
+    if (!Number.isNaN(progMs) && progMs > ahoraMs) {
+      return { aplica: false, minutosTranscurridos: 0, duracionSegundos: 0, cicloNumero };
+    }
+  }
+
+  const duracionSegundos = calcularDuracionAtencionSegundos(c.iniciadoEn, null, null, ahoraMs);
+  const minutosTranscurridos = Math.floor(duracionSegundos / 60);
+  return {
+    aplica: duracionSegundos >= LIMITE_ESPERA_REPROGRAMACION_SEG,
+    minutosTranscurridos,
+    duracionSegundos,
+    cicloNumero,
+  };
+}
+
 export function derivarEstadoCronometroAtencion(
   registro: RegistroCronometroAtencionLike | null | undefined,
   ahoraMs: number = Date.now(),
@@ -96,35 +198,98 @@ export function derivarEstadoCronometroAtencion(
   if (!registro || !registro.iniciadoEn) {
     return {
       estado: "PENDIENTE_LECTURA",
+      cicloNumero: 1,
       iniciadoEn: null,
       finalizadoEn: null,
       duracionSegundos: 0,
       alerta: "NORMAL",
       iniciadoPorNombre: null,
       tecnicoNombre: null,
+      pausadoEn: null,
+      pausadoMotivo: null,
+      pausadoPorNombre: null,
+      programadoEnCiclo: null,
+      solicitudReprogramacion5hPendiente: false,
       sinCronometroEnProceso: ticketEstado === "EN_PROCESO",
     };
   }
 
-  const estado: EstadoCronometroAtencion = registro.finalizadoEn
-    ? "INFORME_REGISTRADO"
-    : "EN_ATENCION";
+  const cicloNumero = registro.cicloNumero ?? 1;
+
+  if (registro.finalizadoEn || registro.estado === ESTADO_CRON_DB_FINALIZADO) {
+    const duracionSegundos = calcularDuracionAtencionSegundos(
+      registro.iniciadoEn,
+      registro.finalizadoEn ?? registro.pausadoEn,
+      registro.duracionSegundos,
+      ahoraMs
+    );
+    return {
+      estado: "INFORME_REGISTRADO",
+      cicloNumero,
+      iniciadoEn: toIsoOrNull(registro.iniciadoEn),
+      finalizadoEn: toIsoOrNull(registro.finalizadoEn),
+      duracionSegundos,
+      alerta: "NORMAL",
+      iniciadoPorNombre: registro.iniciadoPorNombre ?? null,
+      tecnicoNombre: registro.tecnicoNombre ?? null,
+      pausadoEn: toIsoOrNull(registro.pausadoEn),
+      pausadoMotivo: registro.pausadoMotivo ?? null,
+      pausadoPorNombre: registro.pausadoPorNombre ?? null,
+      programadoEnCiclo: toIsoOrNull(registro.programadoEnCiclo),
+      solicitudReprogramacion5hPendiente: false,
+      sinCronometroEnProceso: false,
+    };
+  }
+
+  if (registro.estado === ESTADO_CRON_DB_PAUSADO_REPROGRAMACION || registro.pausadoEn) {
+    const duracionCongelada =
+      typeof registro.duracionSegundos === "number" && registro.duracionSegundos >= 0
+        ? Math.floor(registro.duracionSegundos)
+        : calcularDuracionAtencionSegundos(
+            registro.iniciadoEn,
+            registro.pausadoEn,
+            null,
+            ahoraMs
+          );
+    return {
+      estado: "REPROGRAMADO",
+      cicloNumero,
+      iniciadoEn: toIsoOrNull(registro.iniciadoEn),
+      finalizadoEn: null,
+      duracionSegundos: duracionCongelada,
+      alerta: "NORMAL",
+      iniciadoPorNombre: registro.iniciadoPorNombre ?? null,
+      tecnicoNombre: registro.tecnicoNombre ?? null,
+      pausadoEn: toIsoOrNull(registro.pausadoEn),
+      pausadoMotivo: registro.pausadoMotivo ?? null,
+      pausadoPorNombre: registro.pausadoPorNombre ?? null,
+      programadoEnCiclo: toIsoOrNull(registro.programadoEnCiclo),
+      solicitudReprogramacion5hPendiente: false,
+      sinCronometroEnProceso: false,
+    };
+  }
 
   const duracionSegundos = calcularDuracionAtencionSegundos(
     registro.iniciadoEn,
-    registro.finalizadoEn,
-    registro.duracionSegundos,
+    null,
+    null,
     ahoraMs
   );
 
   return {
-    estado,
+    estado: "EN_ATENCION",
+    cicloNumero,
     iniciadoEn: toIsoOrNull(registro.iniciadoEn),
-    finalizadoEn: toIsoOrNull(registro.finalizadoEn),
+    finalizadoEn: null,
     duracionSegundos,
-    alerta: nivelAlertaAtencion(estado, duracionSegundos),
+    alerta: nivelAlertaAtencion("EN_ATENCION", duracionSegundos),
     iniciadoPorNombre: registro.iniciadoPorNombre ?? null,
     tecnicoNombre: registro.tecnicoNombre ?? null,
+    pausadoEn: null,
+    pausadoMotivo: null,
+    pausadoPorNombre: null,
+    programadoEnCiclo: toIsoOrNull(registro.programadoEnCiclo),
+    solicitudReprogramacion5hPendiente: Boolean(registro.alerta5hGeneradaEn),
     sinCronometroEnProceso: false,
   };
 }
@@ -141,5 +306,6 @@ export function formatHHMMSS(totalSeconds: number): string {
 export const ESTADO_CRONOMETRO_ATENCION_LABELS: Record<EstadoCronometroAtencion, string> = {
   PENDIENTE_LECTURA: "Pendiente de lectura",
   EN_ATENCION: "En atención",
+  REPROGRAMADO: "Reprogramado",
   INFORME_REGISTRADO: "Informe registrado",
 };

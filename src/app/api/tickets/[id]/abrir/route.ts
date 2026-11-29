@@ -90,7 +90,12 @@ export async function POST(
   let cronometroAtencion = null;
   try {
     const syncRes = await sincronizarCronometroEnLectura({
-      ticket: { id: ticket.id, tipo: ticket.tipo, estado: ticket.estado },
+      ticket: {
+        id: ticket.id,
+        tipo: ticket.tipo,
+        estado: ticket.estado,
+        programadoEn: ticket.programadoEn,
+      },
       tecnicoId: session.tecnicoId,
       usuarioId: session.id,
     });

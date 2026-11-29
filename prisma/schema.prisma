@@ -207,6 +207,8 @@ model Usuario {
   gestionesRiesgoBaja        TicketGestionRiesgoBaja[]
   cronometrosAtencionIniciados   TicketCronometroAtencion[] @relation("CronometroAtencionIniciadoPor")
   cronometrosAtencionFinalizados TicketCronometroAtencion[] @relation("CronometroAtencionFinalizadoPor")
+  cronometrosAtencionPausados    TicketCronometroAtencion[] @relation("CronometroAtencionPausadoPor")
+  solicitudesReprogramacionResueltas SolicitudReprogramacionAtencion[] @relation("SolicitudReprogResueltaPor")
   confirmacionesVisitaManuales   TicketConfirmacionVisita[] @relation("ConfirmacionVisitaPorUsuario")
   confirmacionesVisitaExentas    TicketConfirmacionVisita[] @relation("ConfirmacionVisitaExentoPor")
   desplazamientosIniciados       TicketConfirmacionVisita[] @relation("ConfirmacionVisitaEnCaminoUsuario")
@@ -420,6 +422,8 @@ model Ticket {
   notificacionesTarea     NotificacionTecnico[]
   gestionesRiesgoBaja     TicketGestionRiesgoBaja[]
   cronometroAtencion      TicketCronometroAtencion?
+  cronometroAtencionCiclos TicketCronometroAtencionCiclo[]
+  solicitudesReprogramacionAtencion SolicitudReprogramacionAtencion[]
   confirmacionVisita      TicketConfirmacionVisita?
   materialesInstalacion   TicketMaterialInstalacion[]
   clienteRiesgoBajaActivadoPor Usuario? @relation("TicketRiesgoBajaActivadoPor", fields: [clienteRiesgoBajaActivadoPorId], references: [id], onDelete: SetNull)
@@ -448,10 +452,12 @@ model TicketGestionRiesgoBaja {
   @@index([ticketId, createdAt])
 }
 
-/// Cronómetro de lectura y atención de ticket de soporte (desde Iniciar lectura hasta envío de informe).
+/// Cronómetro de lectura y atención de ticket de soporte (desde Iniciar lectura hasta envío de informe o pausa por reprogramación).
 model TicketCronometroAtencion {
   id                     String    @id @default(cuid())
   ticketId               String    @unique
+  cicloNumero            Int       @default(1)
+  estado                 String    @default("ACTIVO")
   tecnicoId              String
   iniciadoPorUsuarioId   String
   iniciadoEn             DateTime
@@ -459,6 +465,11 @@ model TicketCronometroAtencion {
   finalizadoPorUsuarioId String?
   finalizadoPorTecnicoId String?
   duracionSegundos       Int?
+  pausadoEn              DateTime?
+  pausadoPorUsuarioId    String?
+  pausadoMotivo          String?   @db.Text
+  programadoEnCiclo      DateTime?
+  alerta5hGeneradaEn     DateTime?
   createdAt              DateTime  @default(now())
   updatedAt              DateTime  @updatedAt
   ticket                 Ticket    @relation(fields: [ticketId], references: [id], onDelete: Cascade)
@@ -466,9 +477,55 @@ model TicketCronometroAtencion {
   iniciadoPor            Usuario   @relation("CronometroAtencionIniciadoPor", fields: [iniciadoPorUsuarioId], references: [id], onDelete: Cascade)
   finalizadoPor          Usuario?  @relation("CronometroAtencionFinalizadoPor", fields: [finalizadoPorUsuarioId], references: [id], onDelete: SetNull)
   finalizadoPorTecnico   Tecnico?  @relation("CronometroAtencionFinalizadoPorTecnico", fields: [finalizadoPorTecnicoId], references: [id], onDelete: SetNull)
+  pausadoPor             Usuario?  @relation("CronometroAtencionPausadoPor", fields: [pausadoPorUsuarioId], references: [id], onDelete: SetNull)
 
   @@index([tecnicoId, iniciadoEn])
   @@index([finalizadoEn])
+  @@index([estado])
+}
+
+/// Historial inmutable de ciclos anteriores del cronómetro de atención (reprogramaciones y cierres).
+model TicketCronometroAtencionCiclo {
+  id                       String    @id @default(cuid())
+  ticketId                 String
+  cicloNumero              Int
+  tecnicoId                String
+  iniciadoPorUsuarioId     String
+  iniciadoEn               DateTime
+  finalizadoEn             DateTime
+  duracionSegundos         Int
+  motivoCierre             String
+  reprogramadoPorUsuarioId String?
+  reprogramadoMotivo       String?   @db.Text
+  programadoEnAnterior     DateTime?
+  programadoEnNuevo        DateTime?
+  createdAt                DateTime  @default(now())
+
+  ticket Ticket @relation(fields: [ticketId], references: [id], onDelete: Cascade)
+
+  @@index([ticketId, cicloNumero])
+  @@index([ticketId, createdAt])
+}
+
+/// Solicitud automática de reprogramación al cumplirse 300 minutos (5h) desde lectura sin atención efectiva.
+model SolicitudReprogramacionAtencion {
+  id                   String    @id @default(cuid())
+  ticketId             String
+  cicloNumero          Int
+  tecnicoId            String?
+  estado               String    @default("PENDIENTE")
+  minutosTranscurridos Int
+  iniciadoEn           DateTime
+  generadaEn           DateTime  @default(now())
+  resueltaEn           DateTime?
+  resueltaPorUsuarioId String?
+  observacion          String?   @db.Text
+
+  ticket      Ticket   @relation(fields: [ticketId], references: [id], onDelete: Cascade)
+  resueltaPor Usuario? @relation("SolicitudReprogResueltaPor", fields: [resueltaPorUsuarioId], references: [id], onDelete: SetNull)
+
+  @@unique([ticketId, cicloNumero])
+  @@index([estado, generadaEn])
 }
 
 enum EstadoConfirmacionVisita {

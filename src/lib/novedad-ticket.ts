@@ -4,6 +4,11 @@ import {
   invalidarConfirmacionPorCambioHorario,
   type ConfirmacionVisitaDbLike,
 } from "./confirmacion-visita/servicio";
+import {
+  pausarCronometroPorReprogramacionEnTx,
+  type CronometroAtencionDbLike,
+} from "./cronometro-atencion/servicio";
+import { ticketAdmiteCronometroAtencion } from "./cronometro-atencion/estado";
 import { getOrCreateOrden } from "./tickets";
 import { notificarTecnicosNuevos, tecnicoIdsFromTicket, ticketIncludeTecnicos } from "./ticket-tecnicos";
 import type { EstadoNovedadTicket, TipoNovedadTicket } from "@prisma/client";
@@ -236,6 +241,20 @@ export async function resolverNovedadTicket(opts: {
       usuarioId: opts.usuarioId,
       db: tx as unknown as ConfirmacionVisitaDbLike,
     });
+
+    if (ticketAdmiteCronometroAtencion(ticketActual?.tipo ?? ticket.tipo)) {
+      await pausarCronometroPorReprogramacionEnTx(tx as unknown as CronometroAtencionDbLike, {
+        ticketId: novedad.ticketId,
+        usuarioId: opts.usuarioId,
+        motivo:
+          opts.notaSupervisor?.trim() ||
+          novedad.comentario?.trim() ||
+          `Reprogramación por novedad (${TIPO_NOVEDAD_LABELS[novedad.tipo] ?? novedad.tipo})`,
+        programadoEnAnterior: ticketActual?.programadoEn ?? null,
+        programadoEnNuevo: nuevaFecha,
+        ahora: now,
+      });
+    }
 
     await tx.eventoTicket.create({
       data: {

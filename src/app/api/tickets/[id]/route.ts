@@ -40,6 +40,10 @@ import {
   derivarEstadoCronometroAtencion,
   ticketAdmiteCronometroAtencion,
 } from "@/lib/cronometro-atencion/estado";
+import {
+  pausarCronometroPorReprogramacionEnTx,
+  type CronometroAtencionDbLike,
+} from "@/lib/cronometro-atencion/servicio";
 import { derivarVistaConfirmacionVisita } from "@/lib/confirmacion-visita/reglas";
 import {
   sincronizarConfirmacionPorCambioTicket,
@@ -63,6 +67,7 @@ export async function GET(
       cronometroAtencion: {
         include: {
           iniciadoPor: { select: { nombre: true } },
+          pausadoPor: { select: { nombre: true } },
           tecnico: { include: { usuario: { select: { nombre: true } } } },
         },
       },
@@ -111,6 +116,7 @@ export async function GET(
         cronometroAtencion: {
           include: {
             iniciadoPor: { select: { nombre: true } },
+            pausadoPor: { select: { nombre: true } },
             tecnico: { include: { usuario: { select: { nombre: true } } } },
           },
         },
@@ -231,6 +237,13 @@ export async function GET(
               iniciadoEn: ticketData.cronometroAtencion.iniciadoEn,
               finalizadoEn: ticketData.cronometroAtencion.finalizadoEn,
               duracionSegundos: ticketData.cronometroAtencion.duracionSegundos,
+              cicloNumero: ticketData.cronometroAtencion.cicloNumero,
+              estado: ticketData.cronometroAtencion.estado,
+              pausadoEn: ticketData.cronometroAtencion.pausadoEn,
+              pausadoMotivo: ticketData.cronometroAtencion.pausadoMotivo,
+              pausadoPorNombre: ticketData.cronometroAtencion.pausadoPor?.nombre ?? null,
+              programadoEnCiclo: ticketData.cronometroAtencion.programadoEnCiclo,
+              alerta5hGeneradaEn: ticketData.cronometroAtencion.alerta5hGeneradaEn,
               iniciadoPorNombre: ticketData.cronometroAtencion.iniciadoPor?.nombre ?? null,
               tecnicoNombre: ticketData.cronometroAtencion.tecnico?.usuario?.nombre ?? null,
             }
@@ -604,6 +617,29 @@ export async function PATCH(
           clienteIdNuevo,
           usuarioId: session.id,
           db: tx as unknown as ConfirmacionVisitaDbLike,
+        });
+      }
+
+      const cambioFechaProgramada =
+        updateData.programadoEn !== undefined &&
+        (prevTx.programadoEn?.getTime() ?? null) !== (programadoEnNuevo?.getTime() ?? null);
+      if (cambioFechaProgramada && ticketAdmiteCronometroAtencion(tipoNuevoTx)) {
+        const motivoReprog =
+          typeof body.motivoReprogramacion === "string"
+            ? body.motivoReprogramacion.trim()
+            : "";
+        if (!motivoReprog) {
+          throw new ErrorValidacionCliente(
+            400,
+            "Debe ingresar el motivo de reprogramación al cambiar la fecha programada."
+          );
+        }
+        await pausarCronometroPorReprogramacionEnTx(tx as unknown as CronometroAtencionDbLike, {
+          ticketId: id,
+          usuarioId: session.id,
+          motivo: motivoReprog,
+          programadoEnAnterior: prevTx.programadoEn,
+          programadoEnNuevo,
         });
       }
 

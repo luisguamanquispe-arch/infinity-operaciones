@@ -101,6 +101,8 @@ export default function EditarTicketPage() {
     trabajoExpressOtro: "",
     numeroContratoInstalar: "",
   });
+  const programadoEnInicial = useRef<string>("");
+  const [motivoReprogramacion, setMotivoReprogramacion] = useState("");
 
   const [riesgoBaja, setRiesgoBaja] = useState(false);
   const [riesgoResuelto, setRiesgoResuelto] = useState(false);
@@ -183,6 +185,8 @@ export default function EditarTicketPage() {
         trabajoExpressOtro: t.trabajoExpressOtro || "",
         numeroContratoInstalar: t.numeroContratoInstalar || "",
       });
+      programadoEnInicial.current = toDatetimeLocalValue(t.programadoEn);
+      setMotivoReprogramacion("");
       setTecnicos(tecData.tecnicos);
       setLoading(false);
     });
@@ -260,12 +264,21 @@ export default function EditarTicketPage() {
     setError("");
     setExito("");
 
+    const cambioFechaProgramada =
+      form.tipo !== "INFRAESTRUCTURA" && form.programadoEn !== programadoEnInicial.current;
+    if (cambioFechaProgramada && !motivoReprogramacion.trim()) {
+      setError("Debe ingresar el motivo de reprogramación al cambiar la fecha programada.");
+      setGuardando(false);
+      return;
+    }
+
     const payload: Record<string, unknown> = {
       tipo: form.tipo,
       prioridad: riesgoBaja && !riesgoResuelto ? "ALTA" : form.prioridad,
       estado: form.estado,
       tecnicoIds: form.tecnicoIds,
       programadoEn: form.programadoEn || null,
+      ...(cambioFechaProgramada ? { motivoReprogramacion: motivoReprogramacion.trim() } : {}),
       modalidadSoporte: esSoporteSubmit ? form.modalidadSoporte : "COMPLETO",
       trabajoExpress: esExpressSubmit ? form.trabajoExpress : null,
       trabajoExpressOtro:
@@ -336,6 +349,8 @@ export default function EditarTicketPage() {
       return;
     }
 
+    programadoEnInicial.current = form.programadoEn;
+    setMotivoReprogramacion("");
     setExito("Ticket actualizado correctamente");
     setTimeout(() => router.push("/supervisor"), 1500);
   }
@@ -726,6 +741,27 @@ export default function EditarTicketPage() {
               className="w-full px-3 py-2 border rounded-lg text-sm mt-0.5"
             />
           </div>
+
+          {form.tipo !== "INFRAESTRUCTURA" &&
+            form.programadoEn !== programadoEnInicial.current && (
+              <div className="rounded-lg border border-indigo-200 bg-indigo-50/70 p-3 space-y-1.5">
+                <label className="text-xs font-semibold text-indigo-900">
+                  Motivo de reprogramación *
+                </label>
+                <input
+                  type="text"
+                  required
+                  placeholder="Ej. Cliente solicitó cambio de horario para el lunes 10:00"
+                  value={motivoReprogramacion}
+                  onChange={(e) => setMotivoReprogramacion(e.target.value)}
+                  className="w-full px-3 py-2 border border-indigo-300 rounded-lg text-sm bg-white"
+                />
+                <p className="text-[11px] text-indigo-700">
+                  Obligatorio al cambiar la fecha programada. Se detendrá el reloj de atención
+                  actual y se conservará el historial del ciclo anterior.
+                </p>
+              </div>
+            )}
 
           {tieneMotivoEstructurado ? (
             <MotivoTecnicoForm
