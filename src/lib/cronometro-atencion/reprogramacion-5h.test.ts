@@ -16,6 +16,7 @@ import {
   ACCION_EVENTO_REGULARIZACION_HISTORICA,
   ACCION_EVENTO_SOLICITUD_REPROGRAMACION_5H_AUTO,
   autorizarRegularizacionHistorica,
+  evaluarSolicitudesReprogramacion5h,
   generarSolicitudReprogramacion5hSiAplica,
   iniciarLecturaAtencion,
   pausarCronometroPorReprogramacionEnTx,
@@ -1032,5 +1033,338 @@ describe("Reloj de atención — Correcciones post-auditoría (12 pruebas adicio
       "utf8"
     );
     assert.match(servicioCode, /orderBy:\s*\{\s*iniciadoEn:\s*"asc"\s*\}/);
+  });
+});
+
+describe("Protección de tickets con fecha programada futura (programadoEn > ahora)", () => {
+  it("A) Ticket con programadoEn futuro y cronómetro ACTIVO > 5h: no genera solicitud, evento, notificación ni altera el cronómetro", async () => {
+    const { db, rows, solicitudes, eventos } = crearDbCompletaEnMemoria();
+    const t0 = new Date("2026-11-28T09:00:00Z");
+    const ahora = new Date("2026-11-29T12:00:00Z"); // > 27 horas activo
+    const programadoFuturo = new Date("2026-12-01T15:00:00Z");
+
+    await iniciarLecturaAtencion({
+      ticketId: "tk_futuro",
+      tecnicoId: "tec_1",
+      usuarioId: "usr_1",
+      ahora: t0,
+      db,
+    });
+
+    const cronAntes = { ...rows.get("tk_futuro")! };
+    let notifCount = 0;
+
+    const res = await generarSolicitudReprogramacion5hSiAplica({
+      ticket: {
+        id: "tk_futuro",
+        codigo: "ST-FUT-1",
+        tipo: "SOPORTE",
+        estado: "LEIDO",
+        tecnicoId: "tec_1",
+        tecnicoNombre: "Sergio",
+        ordenIniciada: false,
+        ordenFinalizada: false,
+        programadoEn: programadoFuturo,
+        cronometro: rows.get("tk_futuro") ?? null,
+      },
+      actorUsuarioId: "usr_sup",
+      ahora,
+      db,
+      notificar: async () => {
+        notifCount++;
+        return { ok: true as const };
+      },
+    });
+
+    assert.equal(res.creada, false);
+    assert.equal(res.yaExistia, false);
+    assert.equal(solicitudes.size, 0);
+    assert.equal(
+      eventos.filter((e) => e.accion === ACCION_EVENTO_SOLICITUD_REPROGRAMACION_5H_AUTO).length,
+      0
+    );
+    assert.equal(notifCount, 0);
+
+    const cronDespues = rows.get("tk_futuro")!;
+    assert.equal(cronDespues.estado, ESTADO_CRON_DB_ACTIVO);
+    assert.equal(cronDespues.alerta5hGeneradaEn, null);
+    assert.equal(cronDespues.pausadoEn, null);
+    assert.equal(cronDespues.finalizadoEn, null);
+    assert.equal(cronDespues.iniciadoEn.getTime(), cronAntes.iniciadoEn.getTime());
+  });
+
+  it("B) Ticket con programadoEn igual a ahora: se evalúa normalmente", async () => {
+    const { db, rows, solicitudes } = crearDbCompletaEnMemoria();
+    const t0 = new Date("2026-11-29T06:00:00Z");
+    const ahora = new Date("2026-11-29T11:30:00Z"); // 5h 30m
+    let notifCount = 0;
+
+    await iniciarLecturaAtencion({
+      ticketId: "tk_igual",
+      tecnicoId: "tec_1",
+      usuarioId: "usr_1",
+      ahora: t0,
+      db,
+    });
+
+    const evalDirecta = evaluarLimiteEspera5h({
+      tipo: "SOPORTE",
+      estadoTicket: "LEIDO",
+      ordenIniciada: false,
+      ordenFinalizada: false,
+      programadoEn: new Date(ahora.getTime()),
+      cronometro: rows.get("tk_igual"),
+      ahoraMs: ahora.getTime(),
+    });
+    assert.equal(evalDirecta.aplica, true);
+
+    const res = await generarSolicitudReprogramacion5hSiAplica({
+      ticket: {
+        id: "tk_igual",
+        codigo: "ST-EQ-1",
+        tipo: "SOPORTE",
+        estado: "LEIDO",
+        tecnicoId: "tec_1",
+        tecnicoNombre: "Sergio",
+        ordenIniciada: false,
+        ordenFinalizada: false,
+        programadoEn: new Date(ahora.getTime()),
+        cronometro: rows.get("tk_igual") ?? null,
+      },
+      actorUsuarioId: "usr_sup",
+      ahora,
+      db,
+      notificar: async () => {
+        notifCount++;
+        return { ok: true as const };
+      },
+    });
+
+    assert.equal(res.creada, true);
+    assert.equal(solicitudes.size, 1);
+    assert.equal(notifCount, 1);
+  });
+
+  it("C) Ticket con programadoEn pasado: se evalúa normalmente", async () => {
+    const { db, rows, solicitudes } = crearDbCompletaEnMemoria();
+    const t0 = new Date("2026-11-29T05:00:00Z");
+    const programadoPasado = new Date("2026-11-29T08:00:00Z");
+    const ahora = new Date("2026-11-29T10:30:00Z"); // 5h 30m
+    let notifCount = 0;
+
+    await iniciarLecturaAtencion({
+      ticketId: "tk_pasado",
+      tecnicoId: "tec_1",
+      usuarioId: "usr_1",
+      ahora: t0,
+      db,
+    });
+
+    const evalDirecta = evaluarLimiteEspera5h({
+      tipo: "SOPORTE",
+      estadoTicket: "LEIDO",
+      ordenIniciada: false,
+      ordenFinalizada: false,
+      programadoEn: programadoPasado,
+      cronometro: rows.get("tk_pasado"),
+      ahoraMs: ahora.getTime(),
+    });
+    assert.equal(evalDirecta.aplica, true);
+
+    const res = await generarSolicitudReprogramacion5hSiAplica({
+      ticket: {
+        id: "tk_pasado",
+        codigo: "ST-PAS-1",
+        tipo: "SOPORTE",
+        estado: "LEIDO",
+        tecnicoId: "tec_1",
+        tecnicoNombre: "Sergio",
+        ordenIniciada: false,
+        ordenFinalizada: false,
+        programadoEn: programadoPasado,
+        cronometro: rows.get("tk_pasado") ?? null,
+      },
+      actorUsuarioId: "usr_sup",
+      ahora,
+      db,
+      notificar: async () => {
+        notifCount++;
+        return { ok: true as const };
+      },
+    });
+
+    assert.equal(res.creada, true);
+    assert.equal(solicitudes.size, 1);
+    assert.equal(notifCount, 1);
+  });
+
+  it("D) Ticket futuro evaluado repetidamente: no genera duplicados ni modifica marcas de alerta", async () => {
+    const { db, rows, solicitudes, eventos } = crearDbCompletaEnMemoria();
+    const t0 = new Date("2026-11-28T08:00:00Z");
+    const programadoFuturo = new Date("2026-12-03T16:00:00Z");
+    let notifCount = 0;
+
+    await iniciarLecturaAtencion({
+      ticketId: "tk_fut_rep",
+      tecnicoId: "tec_1",
+      usuarioId: "usr_1",
+      ahora: t0,
+      db,
+    });
+
+    for (let i = 0; i < 5; i++) {
+      const ahora = new Date("2026-11-29T12:00:00Z").getTime() + i * 5 * 60_000;
+      const res = await generarSolicitudReprogramacion5hSiAplica({
+        ticket: {
+          id: "tk_fut_rep",
+          codigo: "ST-FUT-REP",
+          tipo: "SOPORTE",
+          estado: "LEIDO",
+          tecnicoId: "tec_1",
+          tecnicoNombre: "Sergio",
+          ordenIniciada: false,
+          ordenFinalizada: false,
+          programadoEn: programadoFuturo,
+          cronometro: rows.get("tk_fut_rep") ?? null,
+        },
+        actorUsuarioId: "usr_sup",
+        ahora: new Date(ahora),
+        db,
+        notificar: async () => {
+          notifCount++;
+          return { ok: true as const };
+        },
+      });
+      assert.equal(res.creada, false);
+    }
+
+    assert.equal(solicitudes.size, 0);
+    assert.equal(notifCount, 0);
+    assert.equal(
+      eventos.filter((e) => e.accion === ACCION_EVENTO_SOLICITUD_REPROGRAMACION_5H_AUTO).length,
+      0
+    );
+    assert.equal(rows.get("tk_fut_rep")?.alerta5hGeneradaEn, null);
+    assert.equal(rows.get("tk_fut_rep")?.estado, ESTADO_CRON_DB_ACTIVO);
+  });
+
+  it("E) Ambos procesos, evaluarLimiteEspera5h y evaluarSolicitudesReprogramacion5h, respetan la exclusión", async () => {
+    const { db, rows, solicitudes, eventos } = crearDbCompletaEnMemoria();
+    const t0 = new Date("2026-11-28T07:00:00Z");
+    const ahora = new Date("2026-11-29T13:00:00Z");
+    const programadoFuturo = new Date("2026-12-02T10:00:00Z");
+    const programadoPasado = new Date("2026-11-29T10:00:00Z");
+
+    await iniciarLecturaAtencion({
+      ticketId: "tk_e_fut",
+      tecnicoId: "tec_1",
+      usuarioId: "usr_1",
+      ahora: t0,
+      db,
+    });
+    await iniciarLecturaAtencion({
+      ticketId: "tk_e_pas",
+      tecnicoId: "tec_1",
+      usuarioId: "usr_1",
+      ahora: t0,
+      db,
+    });
+
+    // 1. evaluarLimiteEspera5h excluye futuro y admite pasado
+    assert.equal(
+      evaluarLimiteEspera5h({
+        tipo: "SOPORTE",
+        estadoTicket: "LEIDO",
+        ordenIniciada: false,
+        ordenFinalizada: false,
+        programadoEn: programadoFuturo,
+        cronometro: rows.get("tk_e_fut"),
+        ahoraMs: ahora.getTime(),
+      }).aplica,
+      false
+    );
+    assert.equal(
+      evaluarLimiteEspera5h({
+        tipo: "SOPORTE",
+        estadoTicket: "LEIDO",
+        ordenIniciada: false,
+        ordenFinalizada: false,
+        programadoEn: programadoPasado,
+        cronometro: rows.get("tk_e_pas"),
+        ahoraMs: ahora.getTime(),
+      }).aplica,
+      true
+    );
+
+    // 2. evaluarSolicitudesReprogramacion5h aplica filtro en where (OR: null / lte ahora)
+    //    y además valida en servidor (defensa en profundidad incluso si el candidato futuro llegara)
+    let capturedWhere: Record<string, unknown> | null = null;
+    let notifCount = 0;
+
+    const batchRes = await evaluarSolicitudesReprogramacion5h({
+      ahora,
+      actorUsuarioId: "usr_sup",
+      db,
+      notificar: async () => {
+        notifCount++;
+        return { ok: true as const };
+      },
+      findCandidatos: async ({ where, orderBy, take }) => {
+        capturedWhere = where;
+        assert.deepEqual(orderBy, { iniciadoEn: "asc" });
+        assert.equal(take, 50);
+        // Incluso devolviendo ambos registros, el futuro no debe generar solicitud ni mutar
+        return [
+          {
+            ...rows.get("tk_e_fut")!,
+            tecnico: { usuario: { nombre: "Sergio" } },
+            ticket: {
+              id: "tk_e_fut",
+              codigo: "ST-E-FUT",
+              tipo: "SOPORTE",
+              estado: "LEIDO",
+              tecnicoId: "tec_1",
+              programadoEn: programadoFuturo,
+              orden: null,
+            },
+          },
+          {
+            ...rows.get("tk_e_pas")!,
+            tecnico: { usuario: { nombre: "Sergio" } },
+            ticket: {
+              id: "tk_e_pas",
+              codigo: "ST-E-PAS",
+              tipo: "SOPORTE",
+              estado: "LEIDO",
+              tecnicoId: "tec_1",
+              programadoEn: programadoPasado,
+              orden: null,
+            },
+          },
+        ];
+      },
+    });
+
+    assert.ok(capturedWhere);
+    const ticketWhere = (capturedWhere as { ticket?: { OR?: unknown[] } }).ticket;
+    assert.ok(Array.isArray(ticketWhere?.OR));
+    assert.deepEqual(ticketWhere?.OR, [{ programadoEn: null }, { programadoEn: { lte: ahora } }]);
+
+    assert.equal(batchRes.evaluados, 2);
+    assert.equal(batchRes.creadas, 1);
+    assert.equal(solicitudes.size, 1);
+    assert.equal(Array.from(solicitudes.values()).some((s) => s.ticketId === "tk_e_fut"), false);
+    assert.equal(Array.from(solicitudes.values()).some((s) => s.ticketId === "tk_e_pas"), true);
+    assert.equal(notifCount, 1);
+    assert.equal(rows.get("tk_e_fut")?.alerta5hGeneradaEn, null);
+    assert.equal(rows.get("tk_e_fut")?.estado, ESTADO_CRON_DB_ACTIVO);
+    assert.equal(
+      eventos.filter(
+        (e) =>
+          e.ticketId === "tk_e_fut" &&
+          e.accion === ACCION_EVENTO_SOLICITUD_REPROGRAMACION_5H_AUTO
+      ).length,
+      0
+    );
   });
 });

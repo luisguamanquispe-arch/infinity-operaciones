@@ -124,13 +124,15 @@ export function puedeIniciarNuevoCicloReprogramado(
 
 /**
  * Evalúa si un ticket leído y sin atención efectiva cumplió el límite máximo de 5 horas (300 min).
- * Nunca aplica a tickets reprogramados, cerrados, finalizados o ya en atención efectiva (EN_PROCESO / orden iniciada).
+ * Nunca aplica a tickets reprogramados, con fecha programada futura (`programadoEn > ahora`),
+ * cerrados, finalizados o ya en atención efectiva (EN_PROCESO / orden iniciada).
  */
 export function evaluarLimiteEspera5h(params: {
   tipo: string | null | undefined;
   estadoTicket: string;
   ordenIniciada: boolean;
   ordenFinalizada: boolean;
+  programadoEn?: Date | string | null;
   cronometro: RegistroCronometroAtencionLike | null | undefined;
   ahoraMs?: number;
 }): {
@@ -166,6 +168,16 @@ export function evaluarLimiteEspera5h(params: {
     params.estadoTicket === "CANCELADO"
   ) {
     return { aplica: false, minutosTranscurridos: 0, duracionSegundos: 0, cicloNumero };
+  }
+  if (params.programadoEn != null) {
+    const progMs = (
+      params.programadoEn instanceof Date
+        ? params.programadoEn
+        : new Date(params.programadoEn)
+    ).getTime();
+    if (!Number.isNaN(progMs) && progMs > ahoraMs) {
+      return { aplica: false, minutosTranscurridos: 0, duracionSegundos: 0, cicloNumero };
+    }
   }
 
   const duracionSegundos = calcularDuracionAtencionSegundos(c.iniciadoEn, null, null, ahoraMs);

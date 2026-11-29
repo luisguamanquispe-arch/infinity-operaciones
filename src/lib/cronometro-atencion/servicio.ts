@@ -696,6 +696,7 @@ export interface TicketEvaluacion5hInput {
   tecnicoNombre: string;
   ordenIniciada: boolean;
   ordenFinalizada: boolean;
+  programadoEn?: Date | string | null;
   cronometro: CronometroAtencionRowLike | null;
 }
 
@@ -704,6 +705,7 @@ export interface TicketEvaluacion5hInput {
  * una SolicitudReprogramacionAtencion cuando se cumplen 300 minutos (5h) sin atención efectiva.
  * - NO cambia `programadoEn`.
  * - NO cierra el ticket.
+ * - Excluye tickets con `programadoEn > ahora` sin modificar su cronómetro ni emitir alertas.
  * - Registra evento de auditoría `SOLICITUD_REPROGRAMACION_5H_AUTO` y notifica al supervisor.
  */
 export async function generarSolicitudReprogramacion5hSiAplica(params: {
@@ -727,6 +729,7 @@ export async function generarSolicitudReprogramacion5hSiAplica(params: {
     estadoTicket: params.ticket.estado,
     ordenIniciada: params.ticket.ordenIniciada,
     ordenFinalizada: params.ticket.ordenFinalizada,
+    programadoEn: params.ticket.programadoEn ?? null,
     cronometro: params.ticket.cronometro,
     ahoraMs: ahora.getTime(),
   });
@@ -854,45 +857,76 @@ export async function generarSolicitudReprogramacion5hSiAplica(params: {
   };
 }
 
+export type CandidatoEvaluacion5hRow = CronometroAtencionRowLike & {
+  tecnico?: { usuario?: { nombre?: string | null } | null } | null;
+  ticket: {
+    id: string;
+    codigo: string;
+    tipo: string;
+    estado: string;
+    tecnicoId: string | null;
+    programadoEn: Date | null;
+    orden?: { iniciadoEn: Date | null; finalizadoEn: Date | null } | null;
+  };
+};
+
 /**
  * Escanea tickets leídos con cronómetro ACTIVO >= 300 minutos sin atención efectiva
  * y genera solicitudes automáticas de reprogramación de forma idempotente.
+ * Excluye por consulta y validación en servidor todo ticket con `programadoEn > ahora`.
  */
 export async function evaluarSolicitudesReprogramacion5h(params?: {
   ahora?: Date;
   actorUsuarioId?: string;
+  db?: CronometroAtencionDbLike;
+  notificar?: typeof notificarSupervisorSolicitudReprogramacion5h;
+  findCandidatos?: (args: {
+    where: Record<string, unknown>;
+    orderBy: { iniciadoEn: "asc" };
+    take: number;
+  }) => Promise<CandidatoEvaluacion5hRow[]>;
 }): Promise<{ evaluados: number; creadas: number }> {
   const ahora = params?.ahora ?? new Date();
   const corte = new Date(ahora.getTime() - LIMITE_ESPERA_REPROGRAMACION_SEG * 1000);
 
-  const candidatos = await prisma.ticketCronometroAtencion.findMany({
-    where: {
-      estado: ESTADO_CRON_DB_ACTIVO,
-      finalizadoEn: null,
-      pausadoEn: null,
-      alerta5hGeneradaEn: null,
-      iniciadoEn: { lte: corte },
-      ticket: {
-        estado: { in: ["PENDIENTE", "LEIDO"] },
-        tipo: { not: "INFRAESTRUCTURA" },
-      },
+  const where = {
+    estado: ESTADO_CRON_DB_ACTIVO,
+    finalizadoEn: null,
+    pausadoEn: null,
+    alerta5hGeneradaEn: null,
+    iniciadoEn: { lte: corte },
+    ticket: {
+      estado: { in: ["PENDIENTE", "LEIDO"] as ("PENDIENTE" | "LEIDO")[] },
+      tipo: { not: "INFRAESTRUCTURA" as const },
+      OR: [{ programadoEn: null }, { programadoEn: { lte: ahora } }],
     },
-    include: {
-      tecnico: { include: { usuario: { select: { nombre: true } } } },
-      ticket: {
-        select: {
-          id: true,
-          codigo: true,
-          tipo: true,
-          estado: true,
-          tecnicoId: true,
-          orden: { select: { iniciadoEn: true, finalizadoEn: true } },
+  };
+
+  const candidatos: CandidatoEvaluacion5hRow[] = params?.findCandidatos
+    ? await params.findCandidatos({
+        where,
+        orderBy: { iniciadoEn: "asc" },
+        take: 50,
+      })
+    : ((await prisma.ticketCronometroAtencion.findMany({
+        where,
+        include: {
+          tecnico: { include: { usuario: { select: { nombre: true } } } },
+          ticket: {
+            select: {
+              id: true,
+              codigo: true,
+              tipo: true,
+              estado: true,
+              tecnicoId: true,
+              programadoEn: true,
+              orden: { select: { iniciadoEn: true, finalizadoEn: true } },
+            },
+          },
         },
-      },
-    },
-    orderBy: { iniciadoEn: "asc" },
-    take: 50,
-  });
+        orderBy: { iniciadoEn: "asc" },
+        take: 50,
+      })) as unknown as CandidatoEvaluacion5hRow[]);
 
   let creadas = 0;
   for (const row of candidatos) {
@@ -906,10 +940,13 @@ export async function evaluarSolicitudesReprogramacion5h(params?: {
         tecnicoNombre: row.tecnico?.usuario?.nombre ?? "Sin técnico",
         ordenIniciada: Boolean(row.ticket.orden?.iniciadoEn),
         ordenFinalizada: Boolean(row.ticket.orden?.finalizadoEn),
+        programadoEn: row.ticket.programadoEn ?? null,
         cronometro: row,
       },
       actorUsuarioId: params?.actorUsuarioId ?? row.iniciadoPorUsuarioId,
       ahora,
+      db: params?.db,
+      notificar: params?.notificar,
     });
     if (res.creada) creadas++;
   }
