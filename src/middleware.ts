@@ -11,6 +11,7 @@ const publicPaths = [
   "/api/health",
   "/api/backup/cron",
   "/api/recordatorios/cron",
+  "/api/tickets/atencion-5h/evaluar",
   "/sw.js",
   "/api/help-desk/webhook/whatsapp",
   "/api/cliente/auth/login",

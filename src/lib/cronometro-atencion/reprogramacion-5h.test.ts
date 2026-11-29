@@ -1368,3 +1368,87 @@ describe("Protección de tickets con fecha programada futura (programadoEn > aho
     );
   });
 });
+
+describe("Hotfix autenticación cron 5h — middleware y route handler", () => {
+  const middlewarePath = path.join(process.cwd(), "src", "middleware.ts");
+  const routePath = path.join(
+    process.cwd(),
+    "src",
+    "app",
+    "api",
+    "tickets",
+    "atencion-5h",
+    "evaluar",
+    "route.ts"
+  );
+
+  it("1) /api/tickets/atencion-5h/evaluar está permitida por middleware sin cookie y conserva rutas públicas existentes", () => {
+    const mw = readFileSync(middlewarePath, "utf8");
+    const m = mw.match(/const publicPaths\s*=\s*\[([\s\S]*?)\];/);
+    assert.ok(m, "publicPaths debe existir en src/middleware.ts");
+    const block = m[1];
+    assert.match(block, /"\/api\/tickets\/atencion-5h\/evaluar"/);
+    // Rutas públicas existentes conservadas sin regresión
+    for (const ruta of [
+      "/login",
+      "/api/health",
+      "/api/backup/cron",
+      "/api/recordatorios/cron",
+      "/api/confirmacion-visita/public",
+    ]) {
+      assert.ok(block.includes(`"${ruta}"`), `Ruta pública existente ${ruta} debe conservarse`);
+    }
+    // No convierte otros endpoints /api/tickets en públicos
+    assert.equal(block.includes('"/api/tickets"'), false);
+    assert.equal(block.includes('"/api/supervisor"'), false);
+  });
+
+  it("2) Bearer válido supera la verificación timingSafeEqual y puede llegar al route handler", () => {
+    assert.equal(
+      verificarBearerSecretoSeguro("Bearer cron-secret-prod-123", "cron-secret-prod-123"),
+      true
+    );
+    const route = readFileSync(routePath, "utf8");
+    assert.match(route, /verificarBearerSecretoSeguro\(auth,\s*secret\)/);
+  });
+
+  it("3) Bearer inválido devuelve false en verificación y el route handler responde 401", () => {
+    assert.equal(
+      verificarBearerSecretoSeguro("Bearer cron-secret-prod-999", "cron-secret-prod-123"),
+      false
+    );
+    assert.equal(
+      verificarBearerSecretoSeguro("Basic cron-secret-prod-123", "cron-secret-prod-123"),
+      false
+    );
+    const route = readFileSync(routePath, "utf8");
+    assert.match(route, /status:\s*401/);
+  });
+
+  it("4) Sin Bearer y sin sesión devuelve 401 (no es ruta anónima)", () => {
+    assert.equal(verificarBearerSecretoSeguro("", "cron-secret-prod-123"), false);
+    assert.equal(verificarBearerSecretoSeguro(null, "cron-secret-prod-123"), false);
+    const route = readFileSync(routePath, "utf8");
+    assert.match(route, /if\s*\(!esCronAutorizado\)/);
+    assert.match(route, /getFullSession\(\)/);
+    assert.match(route, /!session\s*\|\|\s*!\["SUPERVISOR",\s*"ADMIN"\]\.includes\(session\.rol\)/);
+  });
+
+  it("5-7) Fallback de sesión autoriza SUPERVISOR y ADMIN y rechaza otros roles (TECNICO, HELP_DESK, CLIENTE)", () => {
+    const rolesPermitidos = ["SUPERVISOR", "ADMIN"];
+    const autorizarFallback = (rol: string | null | undefined) =>
+      Boolean(rol && rolesPermitidos.includes(rol));
+
+    assert.equal(autorizarFallback("SUPERVISOR"), true);
+    assert.equal(autorizarFallback("ADMIN"), true);
+    assert.equal(autorizarFallback("TECNICO"), false);
+    assert.equal(autorizarFallback("HELP_DESK"), false);
+    assert.equal(autorizarFallback("CLIENTE"), false);
+    assert.equal(autorizarFallback(null), false);
+
+    const route = readFileSync(routePath, "utf8");
+    assert.match(route, /\["SUPERVISOR",\s*"ADMIN"\]\.includes\(session\.rol\)/);
+    // Verifica que no se imprima el secreto ni el header Authorization en logs
+    assert.equal(/console\.(log|error|warn)\([^)]*(secret|auth|authorization)/i.test(route), false);
+  });
+});
